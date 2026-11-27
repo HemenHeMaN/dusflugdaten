@@ -40,5 +40,5 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             python scraper.py --force
           else
-            python scraper.py
+            python scraperdep.py
           fi
