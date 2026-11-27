@@ -1,0 +1,43 @@
+name: DUS Ankuenfte Clean Table
+
+on:
+  repository_dispatch:
+    types: [scraperarri]
+
+  workflow_dispatch:
+
+concurrency:
+  group: dus-arrival
+  cancel-in-progress: false
+
+jobs:
+  run-scraper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Pakete installieren
+        run: pip install google-auth requests
+
+      - name: Scraper ausführen
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          DUS_SSL_UNVERIFIED: "0"
+        run: |
+          # Manueller Start ignoriert das Zeitfenster (zum Testen)
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            python scraperarri.py --force
+          else
+            python scraperarri.py
+          fi

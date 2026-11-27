@@ -2,12 +2,12 @@ name: DUS Abfluege Clean Table
 
 on:
   repository_dispatch:
-    types: [scraper]
+    types: [scraperdep]
 
   workflow_dispatch:
 
 concurrency:
-  group: dus-scraper
+  group: dus-departure
   cancel-in-progress: false
 
 jobs:
@@ -33,12 +33,11 @@ jobs:
       - name: Scraper ausführen
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          DUSFLUGDATENKEY: ${{ secrets.DUSFLUGDATENKEY }}
           DUS_SSL_UNVERIFIED: "0"
         run: |
-          # Manueller Start pusht sofort ins Daten-Repo, der Cronjob nur alle 10 Minuten
+          # Manueller Start ignoriert das Zeitfenster (zum Testen)
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            python scraper.py --force
+            python scraperdep.py --force
           else
             python scraperdep.py
           fi
