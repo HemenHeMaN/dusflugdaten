@@ -6,21 +6,18 @@ Funktionen:
 - dus.com Flight-API mit Pagination und Retry
 - bestehende Zeit-, Codeshare-, Tages- und Airline-Filter
 - Linie/Charter-Erkennung und Status-/Verspätungsaufbereitung
-- lokale arrival.json, Firebase-Live-Daten und GitHub-Reserve
+- lokale arrival.json und Firebase-Live-Daten (keine GitHub-Reserve mehr)
 - arrival_history.json mit maximal 21 Tagen echter Flugdaten
 - Prognosen für Ausgang, Gepäckband und Flugtyp
 - echte DUS.com-Werte haben immer Vorrang
 - Historie wird pro Lauf nur einmal aus Firebase gelesen
 """
 
-import base64
 import json
 import os
 import random
 import re
-import shutil
 import ssl
-import subprocess
 import sys
 import time
 import urllib.error
@@ -39,8 +36,6 @@ API_URL = "https://www.dus.com/api/sitecore/flightapi/SearchFlightsWithOutParams
 REFERER = "https://www.dus.com/de-de/fliegen/ankunft"
 
 CACHE_FILE = "arrival.json"
-DATA_REPO_DIR = ".git_dus_data"
-DATA_REPO_EVERY_MIN = 10
 
 FIREBASE_URL = (
     "https://dus-airport-default-rtdb.europe-west1.firebasedatabase.app/arrival.json"
@@ -59,7 +54,7 @@ WINDOW_START = (5, 0)
 WINDOW_END = (3, 35)
 
 MINUTES_PAST = 120
-HOURS_FUTURE = 23   # Mindest-Vorlauf; zusätzlich wird immer bis zum nächsten 0 Uhr geladen
+HOURS_FUTURE = 16   # Mindest-Vorlauf; zusätzlich wird immer bis zum nächsten 0 Uhr geladen
 ONLY_TODAY = False   # False: Flüge nach Mitternacht schon vorab laden (die Seite zeigt ab 0 Uhr den neuen Tag)
 
 FETCH_BACK_HOURS = 4
@@ -1028,81 +1023,6 @@ def update_usage_stats(credentials):
 
 
 # ---------------------------------------------------------------------------
-# GitHub-Reserve
-# ---------------------------------------------------------------------------
-
-def push_to_data_repo():
-    token = os.environ.get("DUSFLUGDATENKEY")
-    if not token:
-        log("DUSFLUGDATENKEY fehlt; GitHub-Reserve wird übersprungen.")
-        return
-
-    username = "HemenHeMaN"
-    repository_url = f"https://github.com/{username}/dusflugdaten.git"
-
-    try:
-        os.makedirs(DATA_REPO_DIR, exist_ok=True)
-
-        if not os.path.isdir(os.path.join(DATA_REPO_DIR, ".git")):
-            subprocess.run(["git", "-C", DATA_REPO_DIR, "init"], check=True)
-            subprocess.run(
-                ["git", "-C", DATA_REPO_DIR, "remote", "add", "origin", repository_url],
-                check=True,
-            )
-        else:
-            subprocess.run(
-                ["git", "-C", DATA_REPO_DIR, "remote", "set-url", "origin", repository_url],
-                check=True,
-            )
-
-        subprocess.run(
-            ["git", "config", "--global", "user.name", "DUS Scraper Bot"],
-            check=True,
-        )
-        subprocess.run(
-            ["git", "config", "--global", "user.email", "bot@dus.local"],
-            check=True,
-        )
-
-        shutil.copy2(CACHE_FILE, os.path.join(DATA_REPO_DIR, "arrival.json"))
-
-        subprocess.run(
-            ["git", "-C", DATA_REPO_DIR, "checkout", "-B", "main"],
-            check=True,
-        )
-        subprocess.run(
-            ["git", "-C", DATA_REPO_DIR, "add", "arrival.json"],
-            check=True,
-        )
-
-        status = subprocess.run(
-            ["git", "-C", DATA_REPO_DIR, "diff", "--cached", "--quiet"]
-        )
-        if status.returncode == 0:
-            log("GitHub-Reserve: keine Änderungen, kein Push nötig.")
-            return
-
-        subprocess.run(
-            ["git", "-C", DATA_REPO_DIR, "commit", "-m", "Auto-update flight cache"],
-            check=True,
-        )
-
-        auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        subprocess.run(
-            [
-                "git", "-C", DATA_REPO_DIR,
-                "-c", f"http.extraheader=AUTHORIZATION: basic {auth}",
-                "push", "-f", "origin", "main",
-            ],
-            check=True,
-        )
-        log("Flugdaten erfolgreich in das GitHub-Daten-Repo gepusht.")
-
-    except Exception as error:
-        log(f"Fehler beim Pushen ins Daten-Repo: {error}")
-
-
-# ---------------------------------------------------------------------------
 # Hauptprogramm
 # ---------------------------------------------------------------------------
 
@@ -1182,10 +1102,6 @@ def main():
     if "--force" in sys.argv or now.minute % USAGE_EVERY_MIN < 3:
         update_usage_stats(credentials)
 
-    if "--force" in sys.argv or now.minute % DATA_REPO_EVERY_MIN < 3:
-        push_to_data_repo()
-    else:
-        log("GitHub-Reserve diesmal übersprungen (nur alle 10 Minuten).")
 
 
 if __name__ == "__main__":
