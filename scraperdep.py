@@ -48,7 +48,7 @@ TZ = ZoneInfo("Europe/Berlin")
 
 # Abruf-Zeitfenster (lokale Zeit), am selben Tag.
 WINDOW_START = (3, 0)     # frühester Start 03:00
-WINDOW_END = (0, 35)      # spätester Start 00:35 (nach Mitternacht, damit die Daten bis zum Schluss aktuell bleiben)
+WINDOW_END = (1, 35)      # spätester Start 00:35 (nach Mitternacht, damit die Daten bis zum Schluss aktuell bleiben)
 
 # Anzeige-Fenster (nach tatsächlicher/erwarteter Abflugzeit)
 MINUTES_PAST = 120
