@@ -1,4 +1,4 @@
-name: DUS Abfluege
+name: DUS Departure
 
 on:
   repository_dispatch:
