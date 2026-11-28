@@ -52,8 +52,8 @@ WINDOW_END = (1, 35)      # spätester Start 00:35 (nach Mitternacht, damit die 
 
 # Anzeige-Fenster (nach tatsächlicher/erwarteter Abflugzeit)
 MINUTES_PAST = 120
-HOURS_FUTURE = 16              # Mindest-Vorlauf; zusätzlich wird immer bis zum nächsten 0 Uhr geladen
-HOURS_FUTURE_CANCELLED = 20   # annullierte Flüge: mindestens 20 Std. im Voraus
+HOURS_FUTURE = 23              # Mindest-Vorlauf; zusätzlich wird immer bis zum nächsten 0 Uhr geladen
+HOURS_FUTURE_CANCELLED = 23   # annullierte Flüge: mindestens 20 Std. im Voraus
 
 # Abfrage-Fenster (nach Plan-Zeit), größer als das Anzeige-Fenster,
 # damit stark verspätete oder zu früh gestartete Flüge nicht fehlen
