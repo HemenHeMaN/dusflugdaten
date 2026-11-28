@@ -1,4 +1,4 @@
-name: DUS Ankuenfte Clean Table
+name: DUS Ankuenfte
 
 on:
   repository_dispatch:
