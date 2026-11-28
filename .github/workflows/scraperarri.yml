@@ -1,4 +1,4 @@
-name: DUS Ankuenfte
+name: DUS Arrival
 
 on:
   repository_dispatch:
