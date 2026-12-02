@@ -7,7 +7,7 @@ Funktionen:
 - bestehende Zeit-, Codeshare-, Tages- und Airline-Filter
 - Linie/Charter-Erkennung und Status-/Verspätungsaufbereitung
 - lokale arrival.json und Firebase-Live-Daten (keine GitHub-Reserve mehr)
-- arrival_history.json mit maximal 21 Tagen echter Flugdaten
+- arrival_history.json mit maximal 90 Tagen echter Flugdaten
 - Prognosen für Ausgang, Gepäckband und Flugtyp
 - echte DUS.com-Werte haben immer Vorrang
 - Historie wird pro Lauf nur einmal aus Firebase gelesen
@@ -73,7 +73,7 @@ API_TIMEOUT = 20
 SSL_FALLBACK = os.environ.get("DUS_SSL_FALLBACK", "1").strip() != "0"
 SSL_UNVERIFIED = os.environ.get("DUS_SSL_UNVERIFIED", "").strip() == "1"
 
-HISTORY_DAYS = 180
+HISTORY_DAYS = 90
 HISTORY_TIME_TOLERANCE_MINUTES = 60
 
 HEADERS = {
