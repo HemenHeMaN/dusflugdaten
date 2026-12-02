@@ -1,4 +1,4 @@
-name: DUS Arrival
+name: DUS Ankuenfte Clean Table
 
 on:
   repository_dispatch:
@@ -30,7 +30,16 @@ jobs:
       - name: Pakete installieren
         run: pip install google-auth requests
 
+      - name: Historie-Zwischenspeicher wiederherstellen
+        uses: actions/cache/restore@v4
+        with:
+          path: history_cache.json
+          key: history-${{ github.run_id }}
+          restore-keys: |
+            history-
+
       - name: Scraper ausführen
+        id: scraper
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           DUS_SSL_UNVERIFIED: "0"
@@ -41,3 +50,10 @@ jobs:
           else
             python scraperarri.py
           fi
+
+      - name: Historie-Zwischenspeicher speichern (nur wenn neu geladen)
+        if: steps.scraper.outputs.history_refreshed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: history_cache.json
+          key: history-${{ github.run_id }}
