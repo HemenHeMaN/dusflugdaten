@@ -41,6 +41,9 @@ FIREBASE_URL = (
     "https://dus-airport-default-rtdb.europe-west1.firebasedatabase.app/arrival.json"
 )
 FIREBASE_HISTORY_URL = FIREBASE_URL.rsplit("/", 1)[0] + "/arrival_history.json"
+# Historie nur stündlich aus Firebase laden/aktualisieren; dazwischen aus lokalem Zwischenspeicher (spart Downloads)
+HISTORY_CACHE_FILE = "history_cache.json"
+HISTORY_UPDATE_EVERY_MIN = 60
 
 
 TZ = ZoneInfo("Europe/Berlin")
@@ -106,6 +109,8 @@ CHARTER_CODES = {
     "DE", "X3", "XC", "XR", "FHY", "6Y", "4Y", "XQ",
     "ENT", "E4", "TWI", "SRD", "MBU",
 }
+# Herkunftsländer, aus denen grundsätzlich Charter geflogen wird (klein geschrieben)
+CHARTER_COUNTRIES = {"irak", "iraq"}
 SKIP_AIRLINE_KEYWORDS = ("flugschule", "training", "flight school")
 
 
@@ -209,7 +214,7 @@ def history_entry_key(entry):
 # Flugtyp, Status und Flughafeninformationen
 # ---------------------------------------------------------------------------
 
-def classify(flight, airline_name, airline_iata):
+def classify(flight, airline_name, airline_iata, country=""):
     exit_number = first_int(flight.get("arrivalExit"))
     if exit_number is not None:
         return ("Linie" if exit_number <= 2 else "Charter"), "Ausgang"
@@ -221,6 +226,9 @@ def classify(flight, airline_name, airline_iata):
     flight_type = flight.get("flightType") or {}
     if flight_type.get("code") == 21:
         return "Charter", "Flugtyp"
+
+    if str(country or "").strip().lower() in CHARTER_COUNTRIES:
+        return "Charter", "Land"
 
     if str(airline_iata or "").upper() in CHARTER_CODES:
         return "Charter", "Airline"
@@ -445,7 +453,7 @@ def build_flights(raw_flights, now):
             unknown_status.add(status_text)
 
         city, country = airport_info(raw)
-        flight_type, type_source = classify(raw, airline_name, airline_iata)
+        flight_type, type_source = classify(raw, airline_name, airline_iata, country)
         remark = remark_text(raw)
         status_detail = status_text + (", " + remark if remark and status_text else remark)
 
@@ -533,6 +541,40 @@ def firebase_request(url, credentials, method="GET", data=None, timeout=15):
     with urllib.request.urlopen(request, timeout=timeout) as response:
         raw = response.read().decode("utf-8")
         return response.status, (json.loads(raw) if raw else None)
+
+
+def load_history_cache():
+    """Liefert (Historie, Alter in Minuten) aus dem Zwischenspeicher oder (None, None)."""
+    try:
+        with open(HISTORY_CACHE_FILE, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        data = obj.get("data")
+        fetched_at = float(obj.get("fetched_at", 0))
+        if not isinstance(data, dict) or not fetched_at:
+            return None, None
+        return data, (time.time() - fetched_at) / 60
+    except Exception:
+        return None, None
+
+
+def save_history_cache(history_data):
+    try:
+        write_json_atomic(
+            HISTORY_CACHE_FILE, {"fetched_at": time.time(), "data": history_data}
+        )
+    except Exception as error:
+        log(f"Zwischenspeicher der Historie konnte nicht geschrieben werden: {error}")
+
+
+def set_github_output(name, value):
+    path = os.environ.get("GITHUB_OUTPUT")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{name}={value}\n")
+    except Exception:
+        pass
 
 
 def load_history(credentials):
@@ -748,6 +790,11 @@ def plurality_value(entries, key, allow_tie=True):
     return max(leaders, key=lambda value: latest[value])
 
 
+def flight_base(flight_no):
+    """BA947L -> BA947 (Buchstaben-Zusatz gehört zur selben Verbindung)."""
+    return re.sub(r"^([A-Z0-9]{2,3}\d+)[A-Z]$", r"\1", str(flight_no or "").upper())
+
+
 def find_historical_matches(flight, history_data):
     flight_no = flight.get("flight_no")
     target_weekday = timestamp_to_local(flight["dt"]).strftime("%A")
@@ -755,13 +802,16 @@ def find_historical_matches(flight, history_data):
 
     # 1. Exakte Flugnummer und ähnliche Planzeit (Wochentag-Filter entfernt, damit die echte Mehrheit greift!)
     exact_matches = []
-    exact_record = history_data.get(flight_no, {})
-    for entry in exact_record.get("history", []):
-        difference = time_difference_minutes(
-            entry.get("scheduled_time"), target_time
-        )
-        if difference is not None and difference <= HISTORY_TIME_TOLERANCE_MINUTES:
-            exact_matches.append(entry)
+    base_no = flight_base(flight_no)
+    for record_no, exact_record in history_data.items():
+        if flight_base(record_no) != base_no or not isinstance(exact_record, dict):
+            continue
+        for entry in exact_record.get("history", []):
+            difference = time_difference_minutes(
+                entry.get("scheduled_time"), target_time
+            )
+            if difference is not None and difference <= HISTORY_TIME_TOLERANCE_MINUTES:
+                exact_matches.append(entry)
 
     if exact_matches:
         return exact_matches, "Flugnummer"
@@ -788,7 +838,25 @@ def find_historical_matches(flight, history_data):
             if difference is not None and difference <= HISTORY_TIME_TOLERANCE_MINUTES:
                 fallback_matches.append(entry)
 
-    return fallback_matches, "Airline/Herkunft"
+    if fallback_matches:
+        return fallback_matches, "Airline/Herkunft"
+
+    # 3. Letzter Fallback: nur Herkunft + ähnliche Planzeit (neue Airline / neue Flugnummer)
+    city_matches = []
+    for record in history_data.values():
+        if not isinstance(record, dict):
+            continue
+        for entry in record.get("history", []):
+            entry_city = entry.get("city") or record.get("city")
+            if entry_city != target_city:
+                continue
+            difference = time_difference_minutes(
+                entry.get("scheduled_time"), target_time
+            )
+            if difference is not None and difference <= HISTORY_TIME_TOLERANCE_MINUTES:
+                city_matches.append(entry)
+
+    return city_matches, "Herkunft"
 
 
 def apply_historical_predictions(flights, history_data):
@@ -928,17 +996,36 @@ def main():
 
     credentials = create_firebase_credentials()
 
-    history_data = load_history(credentials) if credentials else None
-    history_read_ok = history_data is not None
+    cached_history, cache_age = load_history_cache()
+    refresh_history = (
+        "--force" in sys.argv
+        or cached_history is None
+        or cache_age >= HISTORY_UPDATE_EVERY_MIN - 2
+    )
 
-    if history_read_ok:
-        history_changed = update_historical_database(flights, history_data, now)
+    history_data = None
+    if credentials and refresh_history:
+        history_data = load_history(credentials)
+        if history_data is not None:
+            history_changed = update_historical_database(flights, history_data, now)
+            if history_changed:
+                save_history(history_data, credentials)
+            else:
+                log("Historie: keine Änderungen; kein Firebase-Schreibzugriff.")
+            save_history_cache(history_data)
+            set_github_output("history_refreshed", "true")
+        elif cached_history is not None:
+            log("Historie nicht aus Firebase lesbar; nutze Zwischenspeicher.")
+            history_data = cached_history
+    elif cached_history is not None:
+        history_data = cached_history
+        log(
+            f"Historie aus Zwischenspeicher ({cache_age:.0f} Min. alt); "
+            f"kein Firebase-Download, kein Historien-Update."
+        )
+
+    if history_data is not None:
         flights = apply_historical_predictions(flights, history_data)
-
-        if history_changed:
-            save_history(history_data, credentials)
-        else:
-            log("Historie: keine Änderungen; kein Firebase-Schreibzugriff.")
     else:
         log("Historie nicht verfügbar; Prognosen und Historien-Update übersprungen.")
 
