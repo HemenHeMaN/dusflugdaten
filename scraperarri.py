@@ -41,9 +41,10 @@ FIREBASE_URL = (
     "https://dus-airport-default-rtdb.europe-west1.firebasedatabase.app/arrival.json"
 )
 FIREBASE_HISTORY_URL = FIREBASE_URL.rsplit("/", 1)[0] + "/arrival_history.json"
-# Historie nur stündlich aus Firebase laden/aktualisieren; dazwischen aus lokalem Zwischenspeicher (spart Downloads)
+# Historie nur 1x täglich (erster Lauf des Tages) aus Firebase laden; dazwischen aus dem Zwischenspeicher.
+# Neu gelandete Flüge gehen in der Zwischenzeit in einen kleinen Knoten "arrival_pending" (nur hochladen).
 HISTORY_CACHE_FILE = "history_cache.json"
-HISTORY_UPDATE_EVERY_MIN = 60
+FIREBASE_PENDING_URL = FIREBASE_URL.rsplit("/", 1)[0] + "/arrival_pending.json"
 
 
 TZ = ZoneInfo("Europe/Berlin")
@@ -547,23 +548,24 @@ def firebase_request(url, credentials, method="GET", data=None, timeout=15):
 
 
 def load_history_cache():
-    """Liefert (Historie, Alter in Minuten) aus dem Zwischenspeicher oder (None, None)."""
+    """Liefert (Historie, Tag des letzten Firebase-Abrufs 'YYYY-MM-DD') oder (None, None)."""
     try:
         with open(HISTORY_CACHE_FILE, "r", encoding="utf-8") as f:
             obj = json.load(f)
         data = obj.get("data")
-        fetched_at = float(obj.get("fetched_at", 0))
-        if not isinstance(data, dict) or not fetched_at:
+        day = obj.get("refreshed_on")
+        if not isinstance(data, dict) or not day:
             return None, None
-        return data, (time.time() - fetched_at) / 60
+        return data, str(day)
     except Exception:
         return None, None
 
 
-def save_history_cache(history_data):
+def save_history_cache(history_data, day):
     try:
         write_json_atomic(
-            HISTORY_CACHE_FILE, {"fetched_at": time.time(), "data": history_data}
+            HISTORY_CACHE_FILE,
+            {"refreshed_on": day, "fetched_at": time.time(), "data": history_data},
         )
     except Exception as error:
         log(f"Zwischenspeicher der Historie konnte nicht geschrieben werden: {error}")
@@ -646,12 +648,9 @@ def prune_history(history_data, now):
     return changed
 
 
-def update_historical_database(flights, history_data, now):
-    if history_data is None:
-        return False
-
-    changed = prune_history(history_data, now)
-
+def landed_records(flights):
+    """Gelandete Flüge mit echten Daten von dus.com (Ausgang, Band oder Typ)."""
+    records = []
     for flight in flights:
         if str(flight.get("status", "")).lower() != "landed":
             continue
@@ -659,7 +658,6 @@ def update_historical_database(flights, history_data, now):
         actual_gate = flight.get("gate_actual")
         actual_baggage = flight.get("baggage_actual")
         actual_type = flight.get("type_actual")
-
         if not actual_gate and not actual_baggage and not actual_type:
             continue
 
@@ -668,63 +666,139 @@ def update_historical_database(flights, history_data, now):
             continue
 
         scheduled_dt = timestamp_to_local(flight["dt"])
-        flight_date = scheduled_dt.strftime("%Y-%m-%d")
-        weekday = scheduled_dt.strftime("%A")
-
-        flight_record = history_data.setdefault(
-            flight_no,
-            {
-                "airline": flight.get("airline"),
-                "city": flight.get("city"),
-                "history": [],
-            },
-        )
-        if flight_record.get("airline") != flight.get("airline") and flight.get("airline"):
-            flight_record["airline"] = flight.get("airline")
-            changed = True
-        if flight_record.get("city") != flight.get("city") and flight.get("city"):
-            flight_record["city"] = flight.get("city")
-            changed = True
-
-        entries = flight_record.setdefault("history", [])
-        if not isinstance(entries, list):
-            entries = []
-            flight_record["history"] = entries
-            changed = True
-
-        existing = next(
-            (
-                entry for entry in entries
-                if history_entry_key(entry) == (flight_date, flight.get("time_scheduled"))
-            ),
-            None,
-        )
-
-        new_entry = {
-            "date": flight_date,
-            "weekday": weekday,
+        records.append({
+            "flight_no": flight_no,
+            "airline": flight.get("airline"),
+            "city": flight.get("city"),
+            "date": scheduled_dt.strftime("%Y-%m-%d"),
+            "weekday": scheduled_dt.strftime("%A"),
             "scheduled_time": flight.get("time_scheduled"),
             "gate": actual_gate,
             "baggage": actual_baggage,
             "type": actual_type,
-            "city": flight.get("city"),
-            "airline": flight.get("airline"),
-        }
+        })
+    return records
 
-        if existing is None:
-            entries.append(new_entry)
-            changed = True
-        else:
-            for key, value in new_entry.items():
-                if value in (None, ""):
-                    continue
-                if existing.get(key) != value:
-                    existing[key] = value
-                    changed = True
 
-        entries.sort(key=lambda entry: history_entry_key(entry))
+def merge_record(history_data, record):
+    """Trägt einen gelandeten Flug in die Historie ein (ohne Doppelte). True = geändert."""
+    flight_no = record.get("flight_no")
+    if not flight_no:
+        return False
 
+    changed = False
+    flight_record = history_data.setdefault(
+        flight_no,
+        {
+            "airline": record.get("airline"),
+            "city": record.get("city"),
+            "history": [],
+        },
+    )
+    if flight_record.get("airline") != record.get("airline") and record.get("airline"):
+        flight_record["airline"] = record.get("airline")
+        changed = True
+    if flight_record.get("city") != record.get("city") and record.get("city"):
+        flight_record["city"] = record.get("city")
+        changed = True
+
+    entries = flight_record.setdefault("history", [])
+    if not isinstance(entries, list):
+        entries = []
+        flight_record["history"] = entries
+        changed = True
+
+    existing = next(
+        (
+            entry for entry in entries
+            if history_entry_key(entry) == (record.get("date"), record.get("scheduled_time"))
+        ),
+        None,
+    )
+
+    new_entry = {
+        "date": record.get("date"),
+        "weekday": record.get("weekday"),
+        "scheduled_time": record.get("scheduled_time"),
+        "gate": record.get("gate"),
+        "baggage": record.get("baggage"),
+        "type": record.get("type"),
+        "city": record.get("city"),
+        "airline": record.get("airline"),
+    }
+
+    if existing is None:
+        entries.append(new_entry)
+        changed = True
+    else:
+        for key, value in new_entry.items():
+            if value in (None, ""):
+                continue
+            if existing.get(key) != value:
+                existing[key] = value
+                changed = True
+
+    entries.sort(key=lambda entry: history_entry_key(entry))
     return changed
+
+
+def update_historical_database(records, history_data, now):
+    if history_data is None:
+        return False
+
+    changed = prune_history(history_data, now)
+    for record in records:
+        if merge_record(history_data, record):
+            changed = True
+    return changed
+
+
+# ---------------------------------------------------------------------------
+# Zwischenknoten für neu gelandete Flüge (nur hochladen, kein Download)
+# ---------------------------------------------------------------------------
+
+def pending_key(record):
+    raw = f"{record.get('flight_no')}_{record.get('date')}_{record.get('scheduled_time')}"
+    return re.sub(r"[.$#\[\]/\s:]", "_", raw)
+
+
+def push_pending(records, credentials):
+    if credentials is None or not records:
+        return
+    payload = {
+        pending_key(record): {k: v for k, v in record.items() if v not in (None, "")}
+        for record in records
+    }
+    try:
+        status, _ = firebase_request(
+            FIREBASE_PENDING_URL, credentials, method="PATCH", data=payload, timeout=20
+        )
+        log(f"arrival_pending: {len(payload)} gelandete Flüge vorgemerkt (HTTP {status}).")
+    except Exception as error:
+        log(f"Fehler beim Schreiben von arrival_pending: {error}")
+
+
+def load_pending(credentials):
+    """Gibt dict {key: record} zurück, bei Fehler None."""
+    try:
+        _, data = firebase_request(FIREBASE_PENDING_URL, credentials, method="GET", timeout=15)
+        return data if isinstance(data, dict) else {}
+    except Exception as error:
+        log(f"arrival_pending konnte nicht gelesen werden: {error}")
+        return None
+
+
+def clear_pending(keys, credentials):
+    if not keys:
+        return
+    try:
+        firebase_request(
+            FIREBASE_PENDING_URL, credentials, method="PATCH",
+            data={key: None for key in keys}, timeout=20,
+        )
+        log(f"arrival_pending: {len(keys)} übernommene Einträge entfernt.")
+    except Exception as error:
+        log(f"Fehler beim Leeren von arrival_pending: {error}")
 
 
 # ---------------------------------------------------------------------------
@@ -999,33 +1073,50 @@ def main():
 
     credentials = create_firebase_credentials()
 
-    cached_history, cache_age = load_history_cache()
+    today = now.strftime("%Y-%m-%d")
+    cached_history, cached_day = load_history_cache()
     refresh_history = (
         "--force" in sys.argv
         or cached_history is None
-        or cache_age >= HISTORY_UPDATE_EVERY_MIN - 2
+        or cached_day != today
     )
+    records = landed_records(flights)
 
     history_data = None
     if credentials and refresh_history:
+        # Einmal pro Tag: Historie laden, vorgemerkte + aktuelle Landungen übernehmen, zurückschreiben
         history_data = load_history(credentials)
         if history_data is not None:
-            history_changed = update_historical_database(flights, history_data, now)
-            if history_changed:
-                save_history(history_data, credentials)
-            else:
+            pending = load_pending(credentials)
+            pending_items = pending if isinstance(pending, dict) else {}
+            pending_records = [v for v in pending_items.values() if isinstance(v, dict)]
+
+            history_changed = update_historical_database(
+                records + pending_records, history_data, now
+            )
+            saved_ok = save_history(history_data, credentials) if history_changed else True
+            if not history_changed:
                 log("Historie: keine Änderungen; kein Firebase-Schreibzugriff.")
-            save_history_cache(history_data)
-            set_github_output("history_refreshed", "true")
-        elif cached_history is not None:
-            log("Historie nicht aus Firebase lesbar; nutze Zwischenspeicher.")
-            history_data = cached_history
+
+            if saved_ok:
+                if pending is not None:
+                    clear_pending(list(pending_items.keys()), credentials)
+                save_history_cache(history_data, today)
+                set_github_output("history_refreshed", "true")
+            else:
+                push_pending(records, credentials)
+        else:
+            if cached_history is not None:
+                log("Historie nicht aus Firebase lesbar; nutze Zwischenspeicher.")
+                history_data = cached_history
+            push_pending(records, credentials)
     elif cached_history is not None:
         history_data = cached_history
         log(
-            f"Historie aus Zwischenspeicher ({cache_age:.0f} Min. alt); "
-            f"kein Firebase-Download, kein Historien-Update."
+            "Historie aus Zwischenspeicher (heute schon geladen); "
+            "kein Firebase-Download."
         )
+        push_pending(records, credentials)
 
     if history_data is not None:
         flights = apply_historical_predictions(flights, history_data)
