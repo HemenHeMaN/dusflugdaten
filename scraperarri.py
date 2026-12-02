@@ -530,6 +530,9 @@ def create_firebase_credentials():
 
 def firebase_request(url, credentials, method="GET", data=None, timeout=15):
     request_url = url + "?access_token=" + urllib.parse.quote(credentials.token)
+    if method != "GET":
+        # Firebase schickt sonst die geschriebenen Daten komplett zurück - das zählt als Download
+        request_url += "&print=silent"
     body = None if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8")
 
     request = urllib.request.Request(

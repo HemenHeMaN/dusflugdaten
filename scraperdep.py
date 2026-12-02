@@ -48,12 +48,12 @@ TZ = ZoneInfo("Europe/Berlin")
 
 # Abruf-Zeitfenster (lokale Zeit), am selben Tag.
 WINDOW_START = (3, 0)     # frühester Start 03:00
-WINDOW_END = (1, 35)      # spätester Start 00:35 (nach Mitternacht, damit die Daten bis zum Schluss aktuell bleiben)
+WINDOW_END = (0, 35)      # spätester Start 00:35 (nach Mitternacht, damit die Daten bis zum Schluss aktuell bleiben)
 
 # Anzeige-Fenster (nach tatsächlicher/erwarteter Abflugzeit)
 MINUTES_PAST = 120
-HOURS_FUTURE = 23              # Mindest-Vorlauf; zusätzlich wird immer bis zum nächsten 0 Uhr geladen
-HOURS_FUTURE_CANCELLED = 23   # annullierte Flüge: mindestens 23 Std. im Voraus
+HOURS_FUTURE = 16              # Mindest-Vorlauf; zusätzlich wird immer bis zum nächsten 0 Uhr geladen
+HOURS_FUTURE_CANCELLED = 20   # annullierte Flüge: mindestens 20 Std. im Voraus
 
 # Abfrage-Fenster (nach Plan-Zeit), größer als das Anzeige-Fenster,
 # damit stark verspätete oder zu früh gestartete Flüge nicht fehlen
@@ -448,7 +448,7 @@ def push_to_firebase():
         with open(CACHE_FILE, "rb") as f:
             body = f.read()
         req = urllib.request.Request(
-            FIREBASE_URL + "?access_token=" + creds.token,
+            FIREBASE_URL + "?access_token=" + creds.token + "&print=silent",  # silent: Firebase schickt die Daten sonst als Download zurück
             data=body,
             method="PUT",
             headers={"Content-Type": "application/json"},
